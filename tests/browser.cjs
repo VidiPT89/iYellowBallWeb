@@ -65,13 +65,26 @@ const { pathToFileURL } = require('node:url');
       assert(await page.evaluate(()=>ball.x!==BALL_HOME.col*CELL||ball.y!==BALL_HOME.row*CELL),'Swipe steers the ball');
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
       assert(await page.evaluate(()=>heldDirs.length===0),'Lifting the finger releases the swipe');
+      // D-pad: a thumb in the gap between two arrows still steers, and sliding changes direction.
+      const pad=await page.locator('.dpad').boundingBox();
+      const cx=pad.x+pad.width/2, cy=pad.y+pad.height/2;
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:cx+pad.width*0.4,y:cy+pad.height*0.3}]});
+      assert(await page.evaluate(()=>heldDirs.some(h=>h.id==='dpad'&&h.x===1&&h.y===0)),'D-pad corner reads as the nearest arrow');
+      assert(await page.locator('#btn-right').evaluate(b=>b.classList.contains('is-pressed')),'D-pad lights the arrow');
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:cx,y:cy-pad.height*0.4}]});
+      assert(await page.evaluate(()=>heldDirs.some(h=>h.id==='dpad'&&h.x===0&&h.y===-1)),'Sliding on the D-pad changes direction');
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      assert(await page.evaluate(()=>heldDirs.length===0),'Lifting the thumb releases the D-pad');
+      await page.locator('#btn-pause').tap();
+      assert(await page.evaluate(()=>state.paused),'Pause in the middle of the D-pad still works');
+      await page.evaluate(()=>resumeGame());
       await page.evaluate(()=>{state.score=500;endGame();});
       const before=await page.locator('#modal-title').textContent();
       await page.evaluate(()=>setLang(state.lang==='pt'?'en':'pt'));
       assert.notEqual(await page.locator('#modal-title').textContent(),before,'Game over modal follows language');
       assert.equal(await page.locator('#btn-up').getAttribute('aria-label'),await page.evaluate(()=>t('upAria')),'Accessible labels translated');
       assert.deepEqual(errors,[],'No runtime errors');
-      console.log('PASS browser touch: swipe steering, translated game over and labels');
+      console.log('PASS browser touch: swipe and D-pad steering, translated game over and labels');
       await context.close();
     }
     const page=await browser.newPage();

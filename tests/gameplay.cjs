@@ -18,7 +18,7 @@ function element(id) {
 const sandbox = {
   console: { log: noop }, Math, BigInt, Path2D: class { moveTo() {} lineTo() {} }, performance: { now: () => 0 },
   navigator: { language: 'pt' }, localStorage: { getItem: () => null, setItem: noop },
-  document: { getElementById: element, createElement: () => element(Symbol()), querySelectorAll: () => [], addEventListener: noop, documentElement: {}, body: element('body') },
+  document: { getElementById: element, createElement: () => element(Symbol()), querySelectorAll: () => [], querySelector: element, addEventListener: noop, documentElement: {}, body: element('body') },
   window: { addEventListener: noop },
   requestAnimationFrame: noop, setTimeout: noop, clearTimeout: noop,
 };
@@ -67,7 +67,10 @@ test('Pause freezes level transition', `state.running=true; levelComplete(); pau
 test('Next level loads a new maze', `state.running=true; const before=maze.join(); levelComplete(); update(1600); state.level===2 && !transitionAction && !state.transitioning && maze.join()!==before`);
 test('Smash combo and a single extra life', `state.score=7900; enemies.forEach(e=>{e.frozen=true; smash(e);}); state.score===7900+1500 && state.lives===4`);
 test('Freeze time floor', `state.level=50; freezeDuration()===cfg.freezeMs*0.4`);
-test('Tap buffers a turn then expires', `state.running=true; pressDir('up',0,-1); releaseDir('up'); for(let i=0;i<13;i++) update(16); ball.turnBufferMs===0 && ball.queuedDir.y===0`);
+test('A tapped turn is kept until the maze allows it', `state.running=true; ball.dir={x:1,y:0}; pressDir('up',0,-1); releaseDir('up'); for(let i=0;i<20;i++) update(16); !heldDirs.length && (ball.queuedDir.y===-1 || ball.lastDir.y===-1)`);
+test('A turn taken while held does not fire again later', `state.running=true; ball.queuedDir={x:0,y:-1}; heldDirs.push({id:'k',x:0,y:-1}); ball.queuedUsed=true; releaseDir('k'); isZero(ball.queuedDir)`);
+test('Late turn snaps back to the junction', `state.running=true; let found=null; for(let r=1;r<ROWS-1&&!found;r++) for(let c=1;c<COLS-1&&!found;c++){ if(isWall(c,r)) continue; for(const a of ALL_DIRS){ if(isWall(c+a.x,r+a.y)) continue; for(const t of ALL_DIRS){ if((t.x!==0?a.x!==0:a.y!==0)||isWall(c+t.x,r+t.y)) continue; found={c,r,a,t}; break; } if(found) break; } } const {c,r,a,t:tn}=found; Object.assign(ball,{col:c,row:r,x:c*CELL+a.x*6,y:r*CELL+a.y*6,dir:a}); pressDir('late',tn.x,tn.y); releaseDir('late'); update(16); sameDir(ball.dir,tn) && ball.col===c && ball.row===r`);
+test('A turn pressed during the ready pause is kept', `state.running=true; state.calmTimer=0; enemies[0].state='roaming'; enemies[0].x=ball.x; enemies[0].y=ball.y; checkEnemyCollisions(); for(let i=0;i<Math.ceil(POP_ANIM_MS/16)+2;i++) update(16); const ready=state.transitioning && !state.popping; pressDir('k',-1,0); releaseDir('k'); ready && ball.queuedDir.x===-1`);
 test('Last life opens game over; menu allows a new game', `state.running=true; state.lives=1; startPop(); for(let i=0;i<60;i++) update(16); const ended=state.over; goToMenu(); ended && !state.over && state.lives===3`);
 test('Unsupported audio never prevents start', `audioCtx=null; tryStart(); state.running`);
 test('Autopilot clears level 1 and nobody walks through walls', `state.running=true; autopilot=true; let ok=true; for(let f=0; f<60*300 && state.level===1; f++){ update(16); if(isWall(ball.col,ball.row)||enemies.some(e=>isWall(e.col,e.row))) ok=false; } autopilot=false; state.level===2 && ok`);

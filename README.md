@@ -21,7 +21,7 @@ iYellowBall is an original maze game built with vanilla HTML, CSS and JavaScript
 - 🏆 Best score per difficulty and per daily maze, saved locally
 - 🔊 Synthesised retro sound effects with the Web Audio API (no audio files)
 - 🇵🇹 🇬🇧 Portuguese and English, switchable and remembered
-- ⌨️ 📱 Arrows/WASD, swipe on the maze or the on-screen pad; short taps are buffered until the next valid turn
+- ⌨️ 📱 Arrows/WASD, swipe on the maze or the on-screen pad, with forgiving steering: a turn tapped early waits for the next opening, a turn pressed just past a corner still takes it, and the whole pad is one thumb zone (a press between two arrows, or a slide from one to another, still counts)
 - ♿ Translated accessible labels and `prefers-reduced-motion` support
 
 ## 🛠️ Tech Stack
@@ -67,11 +67,11 @@ open index.html          # or serve it: python3 -m http.server
 ## 🧪 Tests
 
 ```bash
-node tests/gameplay.cjs            # 20 engine checks, no dependencies
+node tests/gameplay.cjs            # 22 engine checks, no dependencies
 PARITY=1 node tests/gameplay.cjs   # also compares mazes with the Swift generator (needs swiftc, with this repo cloned inside the iOS repo folder: `iYellowBall/iYellowBallWeb`)
 ```
 
-Optional browser tests need Playwright: `node tests/browser.cjs`, with `PLAYWRIGHT_MODULE` pointing at an installation and optionally `CHROMIUM_PATH` at a browser. They cover desktop and phone layouts, start/pause/menu, difficulty and daily mode, language, swipe steering and missing storage/audio.
+Optional browser tests need Playwright: `node tests/browser.cjs`, with `PLAYWRIGHT_MODULE` pointing at an installation and optionally `CHROMIUM_PATH` at a browser. They cover desktop and phone layouts, start/pause/menu, difficulty and daily mode, language, swipe and D-pad steering and missing storage/audio.
 
 ---
 

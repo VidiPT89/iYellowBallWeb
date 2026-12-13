@@ -101,6 +101,8 @@ const READY_PAUSE_MS = 650;
 const CALM_MS = 4000;
 const REFORM_MS = 3000;
 const SMASH_VALUES = [100, 200, 400, 800];
+// A turn pressed this far past a junction still takes it: the ball steps back.
+const CORNER_GRACE = CELL * 0.45;
 
 const ENEMY_DEFS = [
   { kind: "hunter", color: "#ff4d5e", spawn: { col: 12, row: 12 } },
@@ -397,7 +399,7 @@ document.querySelectorAll(".diff-btn").forEach((btn) => {
 function makeBall() {
   return {
     col: BALL_HOME.col, row: BALL_HOME.row, x: BALL_HOME.col * CELL, y: BALL_HOME.row * CELL,
-    dir: ZERO, queuedDir: ZERO, lastDir: { x: -1, y: 0 }, turnBufferMs: 0, roll: 0,
+    dir: ZERO, queuedDir: ZERO, queuedUsed: false, lastDir: { x: -1, y: 0 }, roll: 0,
   };
 }
 
@@ -450,7 +452,7 @@ function pickBallDir(e, col, row) {
   const q = ball.queuedDir;
   if (!isZero(q) && !isWall(col + q.x, row + q.y)) {
     ball.lastDir = q;
-    if (!heldDirs.length) { ball.queuedDir = ZERO; ball.turnBufferMs = 0; }
+    if (!heldDirs.length) ball.queuedDir = ZERO; else ball.queuedUsed = true;
     return q;
   }
   if (!isZero(e.dir) && !isWall(col + e.dir.x, row + e.dir.y)) return e.dir;
@@ -681,11 +683,12 @@ function finishPop() {
 }
 
 function respawnPositions() {
+  // A turn pressed during the pause (or still held) steers as soon as play resumes.
+  const pending = heldDirs.length ? heldDirs[heldDirs.length - 1] : ball.queuedDir;
   Object.assign(ball, {
     col: BALL_HOME.col, row: BALL_HOME.row, x: BALL_HOME.col * CELL, y: BALL_HOME.row * CELL,
-    dir: ZERO, queuedDir: ZERO, turnBufferMs: 0,
+    dir: ZERO, queuedDir: { x: pending.x, y: pending.y }, queuedUsed: false,
   });
-  heldDirs.length = 0;
   enemies.forEach((e, i) => Object.assign(e, {
     col: e.spawn.col, row: e.spawn.row, x: e.spawn.col * CELL, y: e.spawn.row * CELL,
     dir: ZERO, state: "dormant", frozen: false, timer: 0, releaseDelay: cfg.releaseDelays[i],
@@ -705,6 +708,7 @@ function loadLevelMaze() {
 
 function levelComplete() {
   state.transitioning = true;
+  ball.queuedDir = ZERO;
   flashToast(t("levelClear", state.level));
   playLevelClear();
   scheduleTransition(1600, () => {
@@ -828,7 +832,6 @@ function pauseGame() {
   if (!state.running || state.over) return;
   heldDirs.length = 0;
   ball.queuedDir = ZERO;
-  ball.turnBufferMs = 0;
   document.querySelectorAll(".is-pressed").forEach((b) => b.classList.remove("is-pressed"));
   state.paused = true;
   pauseOverlay.classList.remove("is-hidden");
@@ -848,27 +851,50 @@ function goToMenu() { newGame(state.difficulty, state.mode); }
 const heldDirs = [];
 
 function pressDir(id, x, y) {
-  if (introOpen || state.over || state.transitioning) return;
-  ball.turnBufferMs = 0;
-  if (!heldDirs.some((h) => h.id === id)) heldDirs.push({ id, x, y });
+  if (introOpen || state.over) return;
+  const i = heldDirs.findIndex((h) => h.id === id);
+  if (i !== -1) heldDirs.splice(i, 1);
+  heldDirs.push({ id, x, y });
   ball.queuedDir = { x, y };
+  ball.queuedUsed = false;
+  // Between lives or levels the turn is remembered for when play resumes.
+  if (state.transitioning) return;
+  tryStart();
   if ((x || y) && x === -ball.dir.x && y === -ball.dir.y) {
     ball.dir = { x, y };
     ball.lastDir = { x, y };
+  } else {
+    cornerBack(x, y);
   }
-  tryStart();
+}
+
+// A turn pressed just after the ball rolled past an opening still takes it:
+// the ball steps back to that junction and the queued turn fires there.
+function cornerBack(x, y) {
+  if (isZero(ball.dir) || (x !== 0 ? ball.dir.x !== 0 : ball.dir.y !== 0)) return;
+  if (isWall(ball.col + x, ball.row + y)) return;
+  let dx = ball.x - ball.col * CELL;
+  if (dx > CW / 2) dx -= CW; else if (dx < -CW / 2) dx += CW;
+  const past = Math.abs(dx) + Math.abs(ball.y - ball.row * CELL);
+  if (past <= 0.05 || past > CORNER_GRACE) return;
+  ball.x = ball.col * CELL;
+  ball.y = ball.row * CELL;
 }
 
 function releaseDir(id) {
   const i = heldDirs.findIndex((h) => h.id === id);
-  if (i !== -1) heldDirs.splice(i, 1);
+  if (i === -1) return;
+  heldDirs.splice(i, 1);
   if (heldDirs.length > 0) {
     const last = heldDirs[heldDirs.length - 1];
     ball.queuedDir = { x: last.x, y: last.y };
-  } else {
-    // A short tap survives until the next nearby junction, then is consumed.
-    ball.turnBufferMs = 180;
+    ball.queuedUsed = false;
+  } else if (ball.queuedUsed) {
+    // Already taken while held: don't let it fire again at a later opening.
+    ball.queuedDir = ZERO;
+    ball.queuedUsed = false;
   }
+  // A quick tap that hasn't been taken yet stays queued for the next opening.
 }
 
 const DIR_KEYS = {
@@ -898,18 +924,48 @@ document.addEventListener("keyup", (e) => { if (DIR_KEYS[e.key]) releaseDir(e.ke
 startOverlay.addEventListener("click", tryStart);
 pauseOverlay.addEventListener("click", resumeGame);
 
-function bindDpad(button, dx, dy, id) {
-  const down = (e) => { e.preventDefault(); button.setPointerCapture(e.pointerId); button.classList.add("is-pressed"); pressDir(id, dx, dy); };
-  const up = (e) => { if (e) e.preventDefault(); button.classList.remove("is-pressed"); releaseDir(id); };
-  button.addEventListener("pointerdown", down);
-  button.addEventListener("pointerup", up);
-  button.addEventListener("lostpointercapture", up);
-  button.addEventListener("pointercancel", up);
+// The whole pad is one touch zone read by angle, so a thumb that lands between
+// two arrows, or slides from one to another, still steers. The pause button in
+// the middle keeps its own click.
+const dpad = document.querySelector(".dpad");
+const dpadButtons = { "0,-1": el("btn-up"), "0,1": el("btn-down"), "-1,0": el("btn-left"), "1,0": el("btn-right") };
+let dpadPointer = null;
+function dpadDirAt(e) {
+  const r = dpad.getBoundingClientRect();
+  const dx = e.clientX - (r.left + r.width / 2), dy = e.clientY - (r.top + r.height / 2);
+  if (Math.hypot(dx, dy) < 8) return null;
+  return Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
 }
-bindDpad(el("btn-up"), 0, -1, "touch-up");
-bindDpad(el("btn-down"), 0, 1, "touch-down");
-bindDpad(el("btn-left"), -1, 0, "touch-left");
-bindDpad(el("btn-right"), 1, 0, "touch-right");
+function lightDpad(dir) {
+  Object.entries(dpadButtons).forEach(([k, b]) => b.classList.toggle("is-pressed", !!dir && k === `${dir.x},${dir.y}`));
+}
+dpad.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("#btn-pause")) return;
+  const dir = dpadDirAt(e);
+  if (!dir) return;
+  e.preventDefault();
+  dpad.setPointerCapture(e.pointerId);
+  dpadPointer = { id: e.pointerId, dir };
+  lightDpad(dir);
+  pressDir("dpad", dir.x, dir.y);
+});
+dpad.addEventListener("pointermove", (e) => {
+  if (!dpadPointer || e.pointerId !== dpadPointer.id) return;
+  const dir = dpadDirAt(e);
+  if (!dir || sameDir(dir, dpadPointer.dir)) return;
+  dpadPointer.dir = dir;
+  lightDpad(dir);
+  pressDir("dpad", dir.x, dir.y);
+});
+const endDpad = (e) => {
+  if (!dpadPointer || e.pointerId !== dpadPointer.id) return;
+  dpadPointer = null;
+  lightDpad(null);
+  releaseDir("dpad");
+};
+dpad.addEventListener("pointerup", endDpad);
+dpad.addEventListener("pointercancel", endDpad);
+dpad.addEventListener("lostpointercapture", endDpad);
 
 // Swipe on the maze steers like a held D-pad direction until the finger lifts.
 let swipe = null;
@@ -926,7 +982,6 @@ canvas.addEventListener("pointermove", (e) => {
   const dir = Math.abs(dx) > Math.abs(dy) ? { x: Math.sign(dx), y: 0 } : { x: 0, y: Math.sign(dy) };
   swipe.x = e.clientX; swipe.y = e.clientY;
   if (swipe.dir && sameDir(swipe.dir, dir)) return;
-  if (swipe.dir) releaseDir("swipe");
   swipe.dir = dir;
   pressDir("swipe", dir.x, dir.y);
 });
@@ -965,10 +1020,6 @@ function update(dt) {
 
   stepEntity(ball, BASE_BALL_SPEED * cfg.ballSpeedMul, dt, pickBallDir, collectTile);
   if (state.transitioning) return;
-  if (ball.turnBufferMs > 0) {
-    ball.turnBufferMs = Math.max(0, ball.turnBufferMs - dt);
-    if (!ball.turnBufferMs) ball.queuedDir = ZERO;
-  }
   if (!isZero(ball.dir)) ball.roll += dt * 0.012;
 
   enemies.forEach((e) => updateEnemy(e, dt));
